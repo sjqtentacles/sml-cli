@@ -141,6 +141,108 @@ struct
       val () = expectErr "missing value" "requires a value"
                  (Cli.parse reqSpec ["-o", "f", "--num"])
 
+      val () = section "integer values are checked in full"
+      val () =
+        List.app
+          (fn s => expectErr ("rejects \"" ^ s ^ "\"")
+                     ("option --num expects an integer, got \"" ^ s ^ "\"")
+                     (Cli.parse spec ["--num", s]))
+          ["12abc", "1.5", "0x10", " 12", "12 ", "", "-", "--1", "+-1"]
+      val () =
+        List.app
+          (fn (s, n) =>
+             withOk ("accepts " ^ s) (Cli.parse spec ["--num", s]) (fn r =>
+               checkInt ("value of " ^ s) (n, Option.getOpt (Cli.getInt r "num", 0))))
+          [("-5", ~5), ("~5", ~5), ("+5", 5), ("007", 7),
+           ("2147483647", 2147483647), ("-2147483648", ~2147483648)]
+      val () = expectErr "ill-typed earlier occurrence"
+                 "option --num expects an integer, got \"abc\""
+                 (Cli.parse spec ["--num", "abc", "--num", "3"])
+      val () = withOk "last of several wins"
+                 (Cli.parse spec ["--num", "2", "--num", "3"]) (fn r =>
+                   checkInt "num is 3" (3, Option.getOpt (Cli.getInt r "num", ~1)))
+
+      val () = section "options before a subcommand"
+      val outer =
+        Cli.spec "prog" "a tool"
+          |> Cli.flag "verbose" (SOME #"v") "loud"
+          |> Cli.intOpt "num" (SOME #"n") {required=false, default=SOME 3} "a number"
+          |> Cli.strOpt "env" (SOME #"e") {required=true, default=NONE} "target"
+          |> Cli.listOpt "tag" (SOME #"t") "tags"
+          |> Cli.sub "add"
+               (Cli.spec "prog add" "add"
+                  |> Cli.strOpt "env" (SOME #"e") {required=false, default=SOME "dev"} "target"
+                  |> Cli.strOpt "num" NONE {required=false, default=NONE} "not an int here"
+                  |> Cli.sub "deep"
+                       (Cli.spec "prog add deep" "deep"
+                          |> Cli.strOpt "env" NONE {required=true, default=NONE} "target"))
+          |> Cli.sub "rm" (Cli.spec "prog rm" "remove")
+      fun str r k = Option.getOpt (Cli.getString r k, "<none>")
+      val () =
+        withOk "parent options kept"
+          (Cli.parse outer ["--verbose", "-n", "7", "-t", "a", "--tag=b", "rm", "x"]) (fn r =>
+            ( checkBool "parent flag" (true, Cli.getBool r "verbose")
+            ; checkInt "parent int" (7, Option.getOpt (Cli.getInt r "num", ~1))
+            ; checkStringList "parent list" (["a", "b"], Cli.getList r "tag")
+            ; checkStringList "path with parent options" (["rm"], Cli.command r)
+            ; checkStringList "positionals with parent options" (["x"], Cli.positionals r) ))
+      val () =
+        withOk "parent required waived, default applied" (Cli.parse outer ["rm"]) (fn r =>
+            ( checkInt "parent default" (3, Option.getOpt (Cli.getInt r "num", ~1))
+            ; checkString "parent required absent" ("<none>", str r "env") ))
+      val () = expectErr "parent int is checked" "option --num expects an integer"
+                 (Cli.parse outer ["--num", "abc", "rm"])
+      val () = expectErr "parent required still enforced without a subcommand"
+                 "missing required option --env" (Cli.parse outer ["-v"])
+      val () =
+        withOk "same name, subcommand given" (Cli.parse outer ["-e", "a", "add", "-e", "b"])
+          (fn r => checkString "subcommand wins" ("b", str r "env"))
+      val () =
+        withOk "same name, parent given" (Cli.parse outer ["-e", "a", "add"])
+          (fn r => checkString "parent value beats the default" ("a", str r "env"))
+      val () =
+        withOk "same name, neither given" (Cli.parse outer ["add"])
+          (fn r => checkString "subcommand default" ("dev", str r "env"))
+      val () =
+        withOk "same name, other kind" (Cli.parse outer ["-n", "7", "add"])
+          (fn r => checkString "subcommand declaration wins" ("<none>", str r "num"))
+      val () =
+        withOk "two levels down" (Cli.parse outer ["-v", "-e", "a", "add", "deep"]) (fn r =>
+            ( checkBool "outermost flag" (true, Cli.getBool r "verbose")
+            ; checkString "outermost value meets required" ("a", str r "env")
+            ; checkStringList "nested path" (["add", "deep"], Cli.command r) ))
+      val () =
+        withOk "nearest level wins" (Cli.parse outer ["-e", "a", "add", "-e", "b", "deep"])
+          (fn r => checkString "nearest value" ("b", str r "env"))
+
+      val () = section "repeated options of every kind"
+      fun rep ty required default =
+        Cli.spec "prog" "repeats"
+          |> Cli.addArg {long = "n", short = NONE, argType = ty, required = required,
+                         repeated = true, default = default, help = ""}
+      val () =
+        withOk "repeated int" (Cli.parse (rep Cli.IntOpt false NONE) ["--n", "1", "--n", "2"])
+          (fn r => ( checkIntList "every int" ([1, 2], Cli.getIntList r "n")
+                   ; checkInt "getInt is the last" (2, Option.getOpt (Cli.getInt r "n", ~1)) ))
+      val () = expectErr "repeated int is checked" "expects an integer, got \"x\""
+                 (Cli.parse (rep Cli.IntOpt false NONE) ["--n", "x", "--n", "2"])
+      val () =
+        withOk "repeated int default" (Cli.parse (rep Cli.IntOpt false (SOME "4")) [])
+          (fn r => checkIntList "default int list" ([4], Cli.getIntList r "n"))
+      val () = expectErr "repeated int required" "missing required option --n"
+                 (Cli.parse (rep Cli.IntOpt true NONE) [])
+      val () = expectErr "repeated string required" "missing required option --n"
+                 (Cli.parse (rep Cli.StrOpt true NONE) [])
+      val () =
+        withOk "repeated string default" (Cli.parse (rep Cli.StrOpt true (SOME "d")) [])
+          (fn r => checkStringList "default string list" (["d"], Cli.getList r "n"))
+      val () =
+        withOk "repeated string given" (Cli.parse (rep Cli.StrOpt true (SOME "d")) ["--n", "a"])
+          (fn r => checkStringList "default replaced" (["a"], Cli.getList r "n"))
+      val () =
+        withOk "plain int is not a list" (Cli.parse spec ["-n", "3"])
+          (fn r => checkIntList "no int list" ([], Cli.getIntList r "num"))
+
       val () = section "usage / help (snapshot)"
       val helpSpec =
         Cli.spec "git-ish" "a tiny demo VCS"
