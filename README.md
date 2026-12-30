@@ -51,9 +51,10 @@ For Poly/ML, `use` the `cli.sig` and `cli.sml` sources in order.
 | `cmd ...` | a leading subcommand name dispatches to its own spec |
 
 Unknown options, missing required options, and ill-typed values are reported
-as a distinguished `Err message`. An `intOpt` value is bounded to the signed
-32-bit range, so an oversized number is an `Err` ("expects an integer")
-identically on MLton and Poly/ML rather than overflowing the default `int`.
+as a distinguished `Err message`. An `intOpt` value must be a decimal integer
+from end to end (`12abc` is an `Err`) and is bounded to the signed 32-bit range,
+so an oversized number is an `Err` ("expects an integer") identically on MLton
+and Poly/ML rather than overflowing the default `int`.
 
 ## Usage
 
@@ -96,6 +97,11 @@ val true    = getBool r "force"
 val ["x"]   = positionals r
 ```
 
+Options given before the subcommand, and the parent's defaults, are part of the
+result too: `parse tool ["--verbose", "add"]` has `getBool r "verbose" = true`.
+The parent's `required` options are not enforced once a subcommand is
+dispatched.
+
 ## API summary
 
 | Function | Description |
@@ -109,6 +115,7 @@ val ["x"]   = positionals r
 | `command : result -> string list` | Dispatched subcommand path. |
 | `positionals : result -> string list` | Leftover non-option args, in order. |
 | `getBool / getInt / getString / getList` | Typed accessors over a result. |
+| `getIntList` | Every value of a repeated integer option. |
 | `get : result -> string -> value option` | Raw tagged lookup by long name. |
 | `usage : spec -> string` | Deterministic help/usage text. |
 
@@ -136,7 +143,7 @@ Parsing: rollback --force
   verbose     = false
   force       = true
   env         = (none)
-  retries     = (none)
+  retries     = 3
   tags        = []
 
 Parsing: -v (missing required --env)
